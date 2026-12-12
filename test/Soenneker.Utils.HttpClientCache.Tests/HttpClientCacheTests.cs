@@ -12,6 +12,40 @@ namespace Soenneker.Utils.HttpClientCache.Tests;
 public class HttpClientCacheTests : UnitTest
 {
     [Test]
+    public async Task FailedClientConfigurationDisposesOwnedPipeline(CancellationToken cancellationToken)
+    {
+        await using var cache = new HttpClientCache();
+        var handler = new StubHandler();
+        Func<Task> create = async () => await cache.Get("failure", () => new HttpClientOptions
+        {
+            DelegatingHandlerFactories = [() => handler],
+            ModifyClient = static _ => ValueTask.FromException(new InvalidOperationException("configuration failed"))
+        }, cancellationToken);
+
+        await create.Should().ThrowAsync<InvalidOperationException>();
+        handler.Disposed.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task FailedHandlerConfigurationDisposesPrimaryHandler(CancellationToken cancellationToken)
+    {
+        await using var cache = new HttpClientCache();
+        SocketsHttpHandler? captured = null;
+        Func<Task> create = async () => await cache.Get("primary", () => new HttpClientOptions
+        {
+            ModifyPrimaryHandler = handler =>
+            {
+                captured = handler;
+                throw new InvalidOperationException("configuration failed");
+            }
+        }, cancellationToken);
+
+        await create.Should().ThrowAsync<InvalidOperationException>();
+        Action mutate = () => captured!.UseCookies = false;
+        mutate.Should().Throw<ObjectDisposedException>();
+    }
+
+    [Test]
     public async ValueTask Get_should_not_be_null_with_null_parameters(CancellationToken cancellationToken)
     {
         var httpClientCache = new HttpClientCache();

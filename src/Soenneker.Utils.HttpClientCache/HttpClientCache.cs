@@ -44,9 +44,16 @@ public sealed class HttpClientCache : IHttpClientCache
 
         HttpClient httpClient = CreateHttpClient(options);
 
-        await ConfigureHttpClient(httpClient, options);
-
-        return httpClient;
+        try
+        {
+            await ConfigureHttpClient(httpClient, options);
+            return httpClient;
+        }
+        catch
+        {
+            httpClient.Dispose();
+            throw;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -120,7 +127,7 @@ public sealed class HttpClientCache : IHttpClientCache
 
         if (options?.DelegatingHandlerFactories is { Count: > 0 } factories)
         {
-            HttpMessageHandler pipeline = CreateHandler(options);
+            HttpMessageHandler pipeline = CreateHandlerFromKey(CreateHandlerKey(options), options);
 
             try
             {
@@ -152,9 +159,9 @@ public sealed class HttpClientCache : IHttpClientCache
         // (it’s a common source of unbounded handler growth when options instances are created per call).
         // Instead, create a dedicated handler and attach it to the HttpClient so it will be disposed when the client is disposed.
         if (options?.UseCookieContainer == true || options?.Proxy is not null || options?.SslOptions is not null || options?.ModifyPrimaryHandler != null)
-            return new HttpClient(CreateHandler(options), disposeHandler: true);
+            return new HttpClient(CreateHandlerFromKey(CreateHandlerKey(options), options), disposeHandler: true);
 
-        return new HttpClient(GetOrCreateHandler(options), disposeHandler: false);
+        return new HttpClient(_handlers.GetSync(CreateHandlerKey(options)), disposeHandler: false);
     }
 
     // Remove async state machine when ModifyClient is null.
@@ -175,117 +182,74 @@ public sealed class HttpClientCache : IHttpClientCache
         return modifyClient?.Invoke(httpClient) ?? default;
     }
 
-    private SocketsHttpHandler GetOrCreateHandler(HttpClientOptions? options)
+    private static HandlerKey CreateHandlerKey(HttpClientOptions? options)
     {
         // Do NOT tie connect timeout to request timeout.
         TimeSpan connectTimeout = options?.ConnectTimeout ?? _defaultConnectTimeout;
 
-        var key = new HandlerKey(PooledConnectionLifetimeTicks: (options?.PooledConnectionLifetime ?? _defaultPooledLifetime).Ticks,
+        return new HandlerKey(PooledConnectionLifetimeTicks: (options?.PooledConnectionLifetime ?? _defaultPooledLifetime).Ticks,
             MaxConnectionsPerServer: options?.MaxConnectionsPerServer ?? 40, UseCookies: options?.UseCookieContainer == true,
             ConnectTimeoutTicks: connectTimeout.Ticks, ResponseDrainTimeoutTicks: options?.ResponseDrainTimeout?.Ticks,
             AllowAutoRedirect: options?.AllowAutoRedirect, AutomaticDecompression: options?.AutomaticDecompression,
             KeepAlivePingDelayTicks: options?.KeepAlivePingDelay?.Ticks, KeepAlivePingTimeoutTicks: options?.KeepAlivePingTimeout?.Ticks,
             KeepAlivePingPolicy: options?.KeepAlivePingPolicy, UseProxy: options?.UseProxy, MaxResponseDrainSize: options?.MaxResponseDrainSize,
             MaxResponseHeadersLength: options?.MaxResponseHeadersLength);
-
-        return _handlers.GetSync(key);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static SocketsHttpHandler CreateHandlerFromKey(in HandlerKey key)
+    private static SocketsHttpHandler CreateHandlerFromKey(in HandlerKey key, HttpClientOptions? dedicated = null)
     {
-        var handler = new SocketsHttpHandler
+        var handler = new SocketsHttpHandler();
+        try
         {
-            PooledConnectionLifetime = TimeSpan.FromTicks(key.PooledConnectionLifetimeTicks),
-            MaxConnectionsPerServer = key.MaxConnectionsPerServer,
-            ConnectTimeout = TimeSpan.FromTicks(key.ConnectTimeoutTicks),
-            UseCookies = key.UseCookies
-        };
+            handler.PooledConnectionLifetime = TimeSpan.FromTicks(key.PooledConnectionLifetimeTicks);
+            handler.MaxConnectionsPerServer = key.MaxConnectionsPerServer;
+            handler.ConnectTimeout = TimeSpan.FromTicks(key.ConnectTimeoutTicks);
+            handler.UseCookies = key.UseCookies;
 
-        if (key.UseCookies)
-            handler.CookieContainer = new CookieContainer();
+            if (key.UseCookies)
+                handler.CookieContainer = new CookieContainer();
 
-        if (key.ResponseDrainTimeoutTicks.HasValue)
-            handler.ResponseDrainTimeout = TimeSpan.FromTicks(key.ResponseDrainTimeoutTicks.Value);
+            if (key.ResponseDrainTimeoutTicks.HasValue)
+                handler.ResponseDrainTimeout = TimeSpan.FromTicks(key.ResponseDrainTimeoutTicks.Value);
 
-        if (key.AllowAutoRedirect.HasValue)
-            handler.AllowAutoRedirect = key.AllowAutoRedirect.Value;
+            if (key.AllowAutoRedirect.HasValue)
+                handler.AllowAutoRedirect = key.AllowAutoRedirect.Value;
 
-        if (key.AutomaticDecompression.HasValue)
-            handler.AutomaticDecompression = key.AutomaticDecompression.Value;
+            if (key.AutomaticDecompression.HasValue)
+                handler.AutomaticDecompression = key.AutomaticDecompression.Value;
 
-        if (key.KeepAlivePingDelayTicks.HasValue)
-            handler.KeepAlivePingDelay = TimeSpan.FromTicks(key.KeepAlivePingDelayTicks.Value);
+            if (key.KeepAlivePingDelayTicks.HasValue)
+                handler.KeepAlivePingDelay = TimeSpan.FromTicks(key.KeepAlivePingDelayTicks.Value);
 
-        if (key.KeepAlivePingTimeoutTicks.HasValue)
-            handler.KeepAlivePingTimeout = TimeSpan.FromTicks(key.KeepAlivePingTimeoutTicks.Value);
+            if (key.KeepAlivePingTimeoutTicks.HasValue)
+                handler.KeepAlivePingTimeout = TimeSpan.FromTicks(key.KeepAlivePingTimeoutTicks.Value);
 
-        if (key.KeepAlivePingPolicy.HasValue)
-            handler.KeepAlivePingPolicy = key.KeepAlivePingPolicy.Value;
+            if (key.KeepAlivePingPolicy.HasValue)
+                handler.KeepAlivePingPolicy = key.KeepAlivePingPolicy.Value;
 
-        if (key.UseProxy.HasValue)
-            handler.UseProxy = key.UseProxy.Value;
+            if (key.UseProxy.HasValue)
+                handler.UseProxy = key.UseProxy.Value;
 
-        if (key.MaxResponseDrainSize.HasValue)
-            handler.MaxResponseDrainSize = key.MaxResponseDrainSize.Value;
+            if (key.MaxResponseDrainSize.HasValue)
+                handler.MaxResponseDrainSize = key.MaxResponseDrainSize.Value;
 
-        if (key.MaxResponseHeadersLength.HasValue)
-            handler.MaxResponseHeadersLength = key.MaxResponseHeadersLength.Value;
+            if (key.MaxResponseHeadersLength.HasValue)
+                handler.MaxResponseHeadersLength = key.MaxResponseHeadersLength.Value;
 
-        return handler;
-    }
+            if (dedicated?.Proxy is not null)
+                handler.Proxy = dedicated.Proxy;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static SocketsHttpHandler CreateHandler(HttpClientOptions? options)
-    {
-        // Dedicated handler for per-client settings (proxy/SSL). Keep it consistent with CreateHandlerFromKey defaults.
-        var handler = new SocketsHttpHandler
+            if (dedicated?.SslOptions is not null)
+                handler.SslOptions = dedicated.SslOptions;
+
+            dedicated?.ModifyPrimaryHandler?.Invoke(handler);
+            return handler;
+        }
+        catch
         {
-            PooledConnectionLifetime = options?.PooledConnectionLifetime ?? _defaultPooledLifetime,
-            MaxConnectionsPerServer = options?.MaxConnectionsPerServer ?? 40,
-            ConnectTimeout = options?.ConnectTimeout ?? _defaultConnectTimeout,
-            UseCookies = options?.UseCookieContainer == true
-        };
-
-        if (options?.UseCookieContainer == true)
-            handler.CookieContainer = new CookieContainer();
-
-        if (options?.ResponseDrainTimeout is { } responseDrainTimeout)
-            handler.ResponseDrainTimeout = responseDrainTimeout;
-
-        if (options?.AllowAutoRedirect is { } allowAutoRedirect)
-            handler.AllowAutoRedirect = allowAutoRedirect;
-
-        if (options?.AutomaticDecompression is { } decompression)
-            handler.AutomaticDecompression = decompression;
-
-        if (options?.KeepAlivePingDelay is { } keepAlivePingDelay)
-            handler.KeepAlivePingDelay = keepAlivePingDelay;
-
-        if (options?.KeepAlivePingTimeout is { } keepAlivePingTimeout)
-            handler.KeepAlivePingTimeout = keepAlivePingTimeout;
-
-        if (options?.KeepAlivePingPolicy is { } keepAlivePingPolicy)
-            handler.KeepAlivePingPolicy = keepAlivePingPolicy;
-
-        if (options?.UseProxy is { } useProxy)
-            handler.UseProxy = useProxy;
-
-        if (options?.Proxy is not null)
-            handler.Proxy = options.Proxy;
-
-        if (options?.MaxResponseDrainSize is { } maxResponseDrainSize)
-            handler.MaxResponseDrainSize = maxResponseDrainSize;
-
-        if (options?.MaxResponseHeadersLength is { } maxResponseHeadersLength)
-            handler.MaxResponseHeadersLength = maxResponseHeadersLength;
-
-        if (options?.SslOptions is not null)
-            handler.SslOptions = options.SslOptions;
-
-        options?.ModifyPrimaryHandler?.Invoke(handler);
-
-        return handler;
+            handler.Dispose();
+            throw;
+        }
     }
 
     private static void AddDefaultRequestHeaders(HttpClient httpClient, Dictionary<string, string>? headers)
