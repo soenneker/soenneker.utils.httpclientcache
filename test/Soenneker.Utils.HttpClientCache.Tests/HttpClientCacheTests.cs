@@ -12,6 +12,34 @@ namespace Soenneker.Utils.HttpClientCache.Tests;
 public class HttpClientCacheTests : UnitTest
 {
     [Test]
+    public async Task StatefulAndSyncFactoriesRunOnlyOnMiss(CancellationToken cancellationToken)
+    {
+        await using var cache = new HttpClientCache();
+        var calls = 0;
+        var options = new HttpClientOptions();
+        HttpClient first = await cache.Get("state", options, state =>
+        {
+            calls++;
+            return state;
+        }, cancellationToken);
+        HttpClient second = cache.GetSync("state", () =>
+        {
+            calls++;
+            return options;
+        }, cancellationToken);
+
+        second.Should().BeSameAs(first);
+        calls.Should().Be(1);
+        HttpClient other = cache.GetSync("sync", () =>
+        {
+            calls++;
+            return options;
+        }, cancellationToken);
+        other.Should().NotBeSameAs(first);
+        calls.Should().Be(2);
+    }
+
+    [Test]
     public async Task FailedClientConfigurationDisposesOwnedPipeline(CancellationToken cancellationToken)
     {
         await using var cache = new HttpClientCache();

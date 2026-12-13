@@ -8,75 +8,47 @@ namespace Soenneker.Utils.HttpClientCache;
 
 internal readonly struct OptionsFactory
 {
-    // kind:
-    // 0 = null
-    // 1 = token async
-    // 2 = sync
-    // 3 = async
-    // 4 = state sync
-    // 5 = state token async
-    // 6 = state async
-    private readonly byte _kind;
-
-    private readonly Func<CancellationToken, ValueTask<HttpClientOptions?>>? _tokenAsync;
-    private readonly Func<HttpClientOptions?>? _sync;
-    private readonly Func<ValueTask<HttpClientOptions?>>? _async;
-
+    // Only one factory is ever active. Keep the state passed through the client cache compact.
+    private readonly Delegate? _factory;
     private readonly object? _state;
-    private readonly Delegate? _stateFactory;
-    private readonly Func<object, Delegate, CancellationToken, ValueTask<HttpClientOptions?>>? _stateInvoker;
+    private readonly Func<object, Delegate, CancellationToken, ValueTask<HttpClientOptions?>>? _invoke;
 
-    private OptionsFactory(byte kind, Func<CancellationToken, ValueTask<HttpClientOptions?>>? tokenAsync, Func<HttpClientOptions?>? sync,
-        Func<ValueTask<HttpClientOptions?>>? async, object? state, Delegate? stateFactory,
-        Func<object, Delegate, CancellationToken, ValueTask<HttpClientOptions?>>? stateInvoker)
+    private OptionsFactory(Delegate factory, object? state, Func<object, Delegate, CancellationToken, ValueTask<HttpClientOptions?>> invoke)
     {
-        _kind = kind;
-        _tokenAsync = tokenAsync;
-        _sync = sync;
-        _async = async;
+        _factory = factory;
         _state = state;
-        _stateFactory = stateFactory;
-        _stateInvoker = stateInvoker;
+        _invoke = invoke;
     }
 
     public static OptionsFactory Null => default;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OptionsFactory From(Func<CancellationToken, ValueTask<HttpClientOptions?>> factory) =>
-        new(kind: 1, tokenAsync: factory, sync: null, async: null, state: null, stateFactory: null, stateInvoker: null);
+        new(factory, null, static (_, callback, token) => ((Func<CancellationToken, ValueTask<HttpClientOptions?>>)callback)(token));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OptionsFactory From(Func<HttpClientOptions?> factory) =>
-        new(kind: 2, tokenAsync: null, sync: factory, async: null, state: null, stateFactory: null, stateInvoker: null);
+        new(factory, null, static (_, callback, _) => new ValueTask<HttpClientOptions?>(((Func<HttpClientOptions?>)callback)()));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OptionsFactory From(Func<ValueTask<HttpClientOptions?>> factory) =>
-        new(kind: 3, tokenAsync: null, sync: null, async: factory, state: null, stateFactory: null, stateInvoker: null);
+        new(factory, null, static (_, callback, _) => ((Func<ValueTask<HttpClientOptions?>>)callback)());
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OptionsFactory From<TState>(TState state, Func<TState, HttpClientOptions?> factory) where TState : notnull =>
-        new(kind: 4, tokenAsync: null, sync: null, async: null, state: state, stateFactory: factory, stateInvoker: StateInvoker<TState>.Sync);
+        new(factory, state, StateInvoker<TState>.Sync);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OptionsFactory From<TState>(TState state, Func<TState, CancellationToken, ValueTask<HttpClientOptions?>> factory) where TState : notnull =>
-        new(kind: 5, tokenAsync: null, sync: null, async: null, state: state, stateFactory: factory, stateInvoker: StateInvoker<TState>.TokenAsync);
+        new(factory, state, StateInvoker<TState>.TokenAsync);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OptionsFactory From<TState>(TState state, Func<TState, ValueTask<HttpClientOptions?>> factory) where TState : notnull =>
-        new(kind: 6, tokenAsync: null, sync: null, async: null, state: state, stateFactory: factory, stateInvoker: StateInvoker<TState>.Async);
+        new(factory, state, StateInvoker<TState>.Async);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ValueTask<HttpClientOptions?> Invoke(CancellationToken cancellationToken)
     {
-        return _kind switch
-        {
-            0 => default,
-            1 => _tokenAsync!(cancellationToken),
-            2 => new ValueTask<HttpClientOptions?>(_sync!()),
-            3 => _async!(),
-            4 or 5 or 6 => _stateInvoker!(_state!, _stateFactory!, cancellationToken),
-            _ => default
-        };
+        return _invoke is null ? default : _invoke(_state!, _factory!, cancellationToken);
     }
-
 }
