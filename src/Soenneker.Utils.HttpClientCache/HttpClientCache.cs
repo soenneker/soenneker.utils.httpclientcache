@@ -28,6 +28,8 @@ public sealed class HttpClientCache : IHttpClientCache
     private static readonly TimeSpan _defaultConnectTimeout = TimeSpan.FromSeconds(100);
     private static readonly TimeSpan _defaultPooledLifetime = TimeSpan.FromMinutes(10);
 
+    private static readonly HandlerKey _defaultHandlerKey = CreateHandlerKey(null);
+
     public HttpClientCache()
     {
         // Use method group to avoid a closure and still access instance state.
@@ -41,6 +43,10 @@ public sealed class HttpClientCache : IHttpClientCache
     {
         // Maintain sync context
         HttpClientOptions? options = await factory.Invoke(cancellationToken);
+
+        // A new HttpClient already uses the default 100-second timeout.
+        if (options is null)
+            return _isBrowser ? new HttpClient() : new HttpClient(_handlers.GetSync(_defaultHandlerKey), disposeHandler: false);
 
         HttpClient httpClient = CreateHttpClient(options);
 
@@ -115,17 +121,17 @@ public sealed class HttpClientCache : IHttpClientCache
         _httpClients.GetSync(id, OptionsFactory.From(optionsFactory), cancellationToken);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private HttpClient CreateHttpClient(HttpClientOptions? options)
+    private HttpClient CreateHttpClient(HttpClientOptions options)
     {
         if (_isBrowser)
         {
-            if (options?.DelegatingHandlerFactories is { Count: > 0 } || options?.ModifyPrimaryHandler != null)
+            if (options.DelegatingHandlerFactories is { Count: > 0 } || options.ModifyPrimaryHandler != null)
                 throw new PlatformNotSupportedException("Custom HTTP handler configuration is not supported in the browser.");
 
             return new HttpClient();
         }
 
-        if (options?.DelegatingHandlerFactories is { Count: > 0 } factories)
+        if (options.DelegatingHandlerFactories is { Count: > 0 } factories)
         {
             HttpMessageHandler pipeline = CreateHandlerFromKey(CreateHandlerKey(options), options);
 
@@ -158,7 +164,7 @@ public sealed class HttpClientCache : IHttpClientCache
         // If caller supplies per-client proxy/SSL options, do NOT put those into the shared handler cache key
         // (it’s a common source of unbounded handler growth when options instances are created per call).
         // Instead, create a dedicated handler and attach it to the HttpClient so it will be disposed when the client is disposed.
-        if (options?.UseCookieContainer == true || options?.Proxy is not null || options?.SslOptions is not null || options?.ModifyPrimaryHandler != null)
+        if (options.UseCookieContainer == true || options.Proxy is not null || options.SslOptions is not null || options.ModifyPrimaryHandler != null)
             return new HttpClient(CreateHandlerFromKey(CreateHandlerKey(options), options), disposeHandler: true);
 
         return new HttpClient(_handlers.GetSync(CreateHandlerKey(options)), disposeHandler: false);
@@ -166,19 +172,19 @@ public sealed class HttpClientCache : IHttpClientCache
 
     // Remove async state machine when ModifyClient is null.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ValueTask ConfigureHttpClient(HttpClient httpClient, HttpClientOptions? options)
+    private static ValueTask ConfigureHttpClient(HttpClient httpClient, HttpClientOptions options)
     {
-        httpClient.Timeout = options?.Timeout ?? _defaultTimeout;
+        httpClient.Timeout = options.Timeout ?? _defaultTimeout;
 
         // Prefer Uri to avoid parsing/allocation.
-        Uri? baseUri = options?.BaseAddress;
+        Uri? baseUri = options.BaseAddress;
 
         if (baseUri is not null && !Equals(httpClient.BaseAddress, baseUri))
             httpClient.BaseAddress = baseUri;
 
-        AddDefaultRequestHeaders(httpClient, options?.DefaultRequestHeaders);
+        AddDefaultRequestHeaders(httpClient, options.DefaultRequestHeaders);
 
-        Func<HttpClient, ValueTask>? modifyClient = options?.ModifyClient;
+        Func<HttpClient, ValueTask>? modifyClient = options.ModifyClient;
         return modifyClient?.Invoke(httpClient) ?? default;
     }
 
