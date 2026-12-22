@@ -12,6 +12,33 @@ namespace Soenneker.Utils.HttpClientCache.Tests;
 public class HttpClientCacheTests : UnitTest
 {
     [Test]
+    public void Synchronous_state_is_used_only_when_creating_the_client(CancellationToken cancellationToken)
+    {
+        using Abstract.IHttpClientCache cache = new HttpClientCache();
+        HttpClient first = cache.GetSyncWithState("state", 17, static seconds => new HttpClientOptions
+        {
+            Timeout = TimeSpan.FromSeconds(seconds)
+        }, cancellationToken);
+
+        first.Timeout.Should().Be(TimeSpan.FromSeconds(17));
+        cache.GetSyncWithState("state", 31, static HttpClientOptions? (_) => throw new InvalidOperationException(), cancellationToken)
+             .Should().BeSameAs(first);
+
+        cache.RemoveSync("state");
+        HttpClient second = cache.GetSyncWithState("state", 23, static seconds =>
+            new ValueTask<HttpClientOptions?>(new HttpClientOptions { Timeout = TimeSpan.FromSeconds(seconds) }), cancellationToken);
+        second.Should().NotBeSameAs(first);
+        second.Timeout.Should().Be(TimeSpan.FromSeconds(23));
+
+        HttpClient third = cache.GetSyncWithState("token", 41, static (seconds, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            return new ValueTask<HttpClientOptions?>(new HttpClientOptions { Timeout = TimeSpan.FromSeconds(seconds) });
+        }, cancellationToken);
+        third.Timeout.Should().Be(TimeSpan.FromSeconds(41));
+    }
+
+    [Test]
     public async Task StatefulAndSyncFactoriesRunOnlyOnMiss(CancellationToken cancellationToken)
     {
         await using var cache = new HttpClientCache();

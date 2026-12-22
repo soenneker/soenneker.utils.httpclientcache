@@ -121,6 +121,21 @@ public sealed class HttpClientCache : IHttpClientCache
         _httpClients.GetSync(id, OptionsFactory.From(optionsFactory), cancellationToken);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public HttpClient GetSyncWithState<TState>(string id, TState state, Func<TState, HttpClientOptions?> optionsFactory,
+        CancellationToken cancellationToken = default) where TState : notnull =>
+        _httpClients.GetSync(id, (state, optionsFactory), static s => OptionsFactory.From(s.state, s.optionsFactory), cancellationToken);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public HttpClient GetSyncWithState<TState>(string id, TState state, Func<TState, ValueTask<HttpClientOptions?>> optionsFactory,
+        CancellationToken cancellationToken = default) where TState : notnull =>
+        _httpClients.GetSync(id, (state, optionsFactory), static s => OptionsFactory.From(s.state, s.optionsFactory), cancellationToken);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public HttpClient GetSyncWithState<TState>(string id, TState state, Func<TState, CancellationToken, ValueTask<HttpClientOptions?>> optionsFactory,
+        CancellationToken cancellationToken = default) where TState : notnull =>
+        _httpClients.GetSync(id, (state, optionsFactory), static s => OptionsFactory.From(s.state, s.optionsFactory), cancellationToken);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private HttpClient CreateHttpClient(HttpClientOptions options)
     {
         if (_isBrowser)

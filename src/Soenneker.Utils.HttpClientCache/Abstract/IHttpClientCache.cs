@@ -117,6 +117,45 @@ public interface IHttpClientCache : IAsyncDisposable, IDisposable
         CancellationToken cancellationToken = default) where TState : notnull;
 
     /// <summary>
+    /// Synchronously returns the cached client or creates one using the supplied factory state.
+    /// </summary>
+    /// <typeparam name="TState">The type of state passed to the factory.</typeparam>
+    /// <param name="id">The client cache key.</param>
+    /// <param name="state">State passed to the factory on a cache miss.</param>
+    /// <param name="optionsFactory">Builds options when a client is created.</param>
+    /// <param name="cancellationToken">Signals cancellation while acquiring the client.</param>
+    /// <returns>The cached or newly created client.</returns>
+    HttpClient GetSyncWithState<TState>(string id, TState state, Func<TState, HttpClientOptions?> optionsFactory,
+        CancellationToken cancellationToken = default) where TState : notnull =>
+        GetSync(id, () => optionsFactory(state), cancellationToken);
+
+    /// <summary>
+    /// Synchronously returns the cached client or creates one using the supplied factory state.
+    /// </summary>
+    /// <typeparam name="TState">The type of state passed to the factory.</typeparam>
+    /// <param name="id">The client cache key.</param>
+    /// <param name="state">State passed to the factory on a cache miss.</param>
+    /// <param name="optionsFactory">Builds options when a client is created.</param>
+    /// <param name="cancellationToken">Signals cancellation while acquiring the client.</param>
+    /// <returns>The cached or newly created client.</returns>
+    HttpClient GetSyncWithState<TState>(string id, TState state, Func<TState, ValueTask<HttpClientOptions?>> optionsFactory,
+        CancellationToken cancellationToken = default) where TState : notnull =>
+        GetSync(id, () => optionsFactory(state), cancellationToken);
+
+    /// <summary>
+    /// Synchronously returns the cached client or creates one using the supplied factory state.
+    /// </summary>
+    /// <typeparam name="TState">The type of state passed to the factory.</typeparam>
+    /// <param name="id">The client cache key.</param>
+    /// <param name="state">State passed to the factory on a cache miss.</param>
+    /// <param name="optionsFactory">Builds options when a client is created.</param>
+    /// <param name="cancellationToken">Signals cancellation while acquiring the client.</param>
+    /// <returns>The cached or newly created client.</returns>
+    HttpClient GetSyncWithState<TState>(string id, TState state, Func<TState, CancellationToken, ValueTask<HttpClientOptions?>> optionsFactory,
+        CancellationToken cancellationToken = default) where TState : notnull =>
+        GetSync(id, token => optionsFactory(state, token), cancellationToken);
+
+    /// <summary>
     /// Should be used if the component using <see cref="IHttpClientCache"/> is disposed (unless the entire app is being disposed). Includes disposal of the <see cref="HttpClient"/>.
     /// </summary>
     /// <param name="id">The cache key</param>
