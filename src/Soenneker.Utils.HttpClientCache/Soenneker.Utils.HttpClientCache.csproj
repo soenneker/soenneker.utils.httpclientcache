@@ -46,6 +46,6 @@
     <ItemGroup>
         <PackageReference Include="Soenneker.Dictionaries.Singletons" Version="11.0.178" />
         <PackageReference Include="Soenneker.Dtos.HttpClientOptions" Version="11.0.50" />
-        <PackageReference Include="Soenneker.Utils.Runtime" Version="11.0.1227" />
+        <PackageReference Include="Soenneker.Utils.Runtime" Version="11.0.1228" />
     </ItemGroup>
 </Project>
