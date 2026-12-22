@@ -12,6 +12,42 @@ namespace Soenneker.Utils.HttpClientCache.Tests;
 public class HttpClientCacheTests : UnitTest
 {
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Concurrent_clients_with_shared_and_custom_transports_are_disposed(bool asyncDispose, CancellationToken cancellationToken)
+    {
+        var cache = new HttpClientCache();
+        var clients = new HttpClient[48];
+        try
+        {
+            await Parallel.ForAsync(0, clients.Length, cancellationToken, async (index, token) =>
+            {
+                string id = index.ToString();
+                clients[index] = index % 3 == 0
+                    ? await cache.Get(id, token)
+                    : await cache.Get(id, index, static i => new HttpClientOptions
+                    {
+                        MaxConnectionsPerServer = i % 3 == 1 ? 40 : 8,
+                        Timeout = TimeSpan.FromSeconds(i + 1)
+                    }, token);
+            });
+        }
+        finally
+        {
+            if (asyncDispose)
+                await cache.DisposeAsync();
+            else
+                cache.Dispose();
+        }
+
+        foreach (HttpClient client in clients)
+        {
+            Action cancel = client.CancelPendingRequests;
+            cancel.Should().Throw<ObjectDisposedException>();
+        }
+    }
+
+    [Test]
     public void Synchronous_state_is_used_only_when_creating_the_client(CancellationToken cancellationToken)
     {
         using Abstract.IHttpClientCache cache = new HttpClientCache();

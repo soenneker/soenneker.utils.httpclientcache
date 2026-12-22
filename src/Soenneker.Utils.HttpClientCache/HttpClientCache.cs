@@ -1,9 +1,9 @@
 ﻿using Soenneker.Dtos.HttpClientOptions;
 using Soenneker.Extensions.Enumerable;
-using Soenneker.Dictionaries.SingletonKeys;
 using Soenneker.Utils.HttpClientCache.Abstract;
 using Soenneker.Utils.Runtime;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
@@ -20,7 +20,10 @@ namespace Soenneker.Utils.HttpClientCache;
 public sealed class HttpClientCache : IHttpClientCache
 {
     private readonly SingletonDictionary<HttpClient, OptionsFactory> _httpClients;
-    private readonly SingletonKeyDictionary<HandlerKey, SocketsHttpHandler> _handlers;
+    private readonly Lock _handlerLock = new();
+    private volatile SocketsHttpHandler? _defaultHandler;
+    private volatile ConcurrentDictionary<HandlerKey, SocketsHttpHandler>? _otherHandlers;
+    private bool _disposed;
 
     private static readonly bool _isBrowser = RuntimeUtil.IsBrowser();
 
@@ -34,9 +37,6 @@ public sealed class HttpClientCache : IHttpClientCache
     {
         // Use method group to avoid a closure and still access instance state.
         _httpClients = new SingletonDictionary<HttpClient, OptionsFactory>(InitializeHttpClient);
-
-        // Handlers are expensive and should be reused; use a keyed singleton dictionary to guarantee a single handler per key.
-        _handlers = new SingletonKeyDictionary<HandlerKey, SocketsHttpHandler>(static k => CreateHandlerFromKey(in k));
     }
 
     private async ValueTask<HttpClient> InitializeHttpClient(string _, OptionsFactory factory, CancellationToken cancellationToken)
@@ -46,7 +46,7 @@ public sealed class HttpClientCache : IHttpClientCache
 
         // A new HttpClient already uses the default 100-second timeout.
         if (options is null)
-            return _isBrowser ? new HttpClient() : new HttpClient(_handlers.GetSync(_defaultHandlerKey), disposeHandler: false);
+            return _isBrowser ? new HttpClient() : new HttpClient(_defaultHandler ?? GetOrCreateHandler(in _defaultHandlerKey), disposeHandler: false);
 
         HttpClient httpClient = CreateHttpClient(options);
 
@@ -182,7 +182,7 @@ public sealed class HttpClientCache : IHttpClientCache
         if (options.UseCookieContainer == true || options.Proxy is not null || options.SslOptions is not null || options.ModifyPrimaryHandler != null)
             return new HttpClient(CreateHandlerFromKey(CreateHandlerKey(options), options), disposeHandler: true);
 
-        return new HttpClient(_handlers.GetSync(CreateHandlerKey(options)), disposeHandler: false);
+        return new HttpClient(GetSharedHandler(CreateHandlerKey(options)), disposeHandler: false);
     }
 
     // Remove async state machine when ModifyClient is null.
@@ -215,6 +215,31 @@ public sealed class HttpClientCache : IHttpClientCache
             KeepAlivePingDelayTicks: options?.KeepAlivePingDelay?.Ticks, KeepAlivePingTimeoutTicks: options?.KeepAlivePingTimeout?.Ticks,
             KeepAlivePingPolicy: options?.KeepAlivePingPolicy, UseProxy: options?.UseProxy, MaxResponseDrainSize: options?.MaxResponseDrainSize,
             MaxResponseHeadersLength: options?.MaxResponseHeadersLength);
+    }
+
+    private SocketsHttpHandler GetSharedHandler(in HandlerKey key)
+    {
+        // Shared handlers have no caller callbacks. Only creation and registration need the lock.
+        if (_defaultHandler is { } handler && key == _defaultHandlerKey)
+            return handler;
+
+        if (_otherHandlers is { } handlers && handlers.TryGetValue(key, out SocketsHttpHandler? cached))
+            return cached;
+
+        return GetOrCreateHandler(in key);
+    }
+
+    private SocketsHttpHandler GetOrCreateHandler(in HandlerKey key)
+    {
+        lock (_handlerLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (key == _defaultHandlerKey)
+                return _defaultHandler ??= CreateHandlerFromKey(in _defaultHandlerKey);
+
+            var handlers = _otherHandlers ??= new ConcurrentDictionary<HandlerKey, SocketsHttpHandler>(1, 3);
+            return handlers.GetOrAdd(key, static k => CreateHandlerFromKey(in k));
+        }
     }
 
     private static SocketsHttpHandler CreateHandlerFromKey(in HandlerKey key, HttpClientOptions? dedicated = null)
@@ -293,22 +318,36 @@ public sealed class HttpClientCache : IHttpClientCache
         _httpClients.TryRemoveAndDisposeSync(id);
     }
 
-    /// <summary>
-    /// Asynchronously releases resources used by the current instance.
-    /// </summary>
-    /// <returns>A task that represents the asynchronous operation.</returns>
+    private void DisposeHandlers()
+    {
+        SocketsHttpHandler? defaultHandler;
+        ConcurrentDictionary<HandlerKey, SocketsHttpHandler>? others;
+        lock (_handlerLock)
+        {
+            _disposed = true;
+            defaultHandler = _defaultHandler;
+            _defaultHandler = null;
+            others = _otherHandlers;
+            _otherHandlers = null;
+        }
+
+        defaultHandler?.Dispose();
+        if (others is not null)
+        {
+            foreach (KeyValuePair<HandlerKey, SocketsHttpHandler> pair in others)
+                pair.Value.Dispose();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
-        await _handlers.DisposeAsync().NoSync();
+        DisposeHandlers();
         await _httpClients.DisposeAsync().NoSync();
     }
 
-    /// <summary>
-    /// Releases resources used by the current instance.
-    /// </summary>
     public void Dispose()
     {
-        _handlers.Dispose();
+        DisposeHandlers();
         _httpClients.Dispose();
     }
 }
