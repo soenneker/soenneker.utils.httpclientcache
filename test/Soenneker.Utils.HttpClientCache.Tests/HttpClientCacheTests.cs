@@ -226,4 +226,13 @@ public class HttpClientCacheTests : UnitTest
             base.Dispose(disposing);
         }
     }
+
+    [Test]
+    public async System.Threading.Tasks.Task Cache_keys_are_unpadded_unique_base64url()
+    {
+        string key = HttpClientCacheKey.Create();
+        await Assert.That(key.Length).IsEqualTo(22);
+        await Assert.That(System.Buffers.Text.Base64Url.DecodeFromChars(key).Length).IsEqualTo(16);
+        await Assert.That(key == HttpClientCacheKey.Create()).IsFalse();
+    }
 }
